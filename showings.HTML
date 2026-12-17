@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <title>Showing Planner</title>
+        <style>
+    :root {
+        --page: #F1F5F3;
+        --ink: #17302B;
+        --main: #1F6F5C;
+        --line: #BFD4CB;
+    }
+    body {
+        font-family: Arial, sans-serif;
+        background: var(--page);
+        color: var(--ink);
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 48px 24px;
+    }
+    h1 { font-size: 40px; letter-spacing: -1px; margin: 0 0 24px; }
+    gmp-place-autocomplete {
+        
+        color-scheme: light;
+        font-family: Arial, sans-serif;
+        border: 2px solid var(--main);
+        border-radius: 12px;
+    }
+
+    #list { list-style: none; counter-reset: stop; margin: 40px 0 0; padding: 0; }
+    #list:empty::after { content: "Pick an address to add your first showing."; }
+    li { counter-increment: stop; position: relative; padding: 0 0 40px 56px; }
+    li::before {
+        content: counter(stop);
+        position: absolute; left: 0; top: 0;
+        width: 36px; line-height: 36px;
+        border-radius: 50%;
+        background: var(--main); color: white;
+        text-align: center; font-weight: bold;
+    }
+    li:not(:last-child)::after {
+        content: "";
+        position: absolute; left: 17px; top: 44px; bottom: 8px;
+        width: 2px;
+        background: var(--line);
+    }
+
+    h2 { font-size: 20px; line-height: 1.3; margin: 0 0 16px; padding-top: 5px; }
+    .features {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+        gap: 18px 20px;
+        background: white;
+        border-radius: 12px;
+        padding: 20px;
+    }
+    .features p { margin: 0; font-size: 13px; color: var(--main); }
+    .features span { display: block; margin-top: 4px; font-size: 17px; color: var(--ink); }
+
+    .actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+    button {
+        font: bold 14px Arial, sans-serif;
+        background: var(--main); color: white;
+        border: 2px solid var(--main); border-radius: 8px;
+        padding: 9px 16px;
+        cursor: pointer;
+    }
+    button.remove { background: none; color: var(--main); }
+    button.thumb { background: white; border-color: var(--line); padding: 3px; cursor: zoom-in; }
+    .thumb canvas { display: block; width: 48px; }
+
+    dialog { width: min(900px, 92vw); height: 92vh; padding: 0; border: 0; border-radius: 12px; }
+    dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+    dialog canvas { display: block; width: 100%; }
+    dialog button { position: sticky; top: 12px; float: right; margin: 12px; }
+        #addPdf { margin-top: 12px; }
+</style>
+    </head>
+    <body>
+        <h1>Today's Showings</h1>
+        <!-- YOUR TURN 1: a text box and an Add button-->
+         <gmp-place-autocomplete id="address" included-region-codes="ca" placeholder="Type an address"></gmp-place-autocomplete>
+         <button id="addPdf" onclick="addFromPdf()">Add from PDF</button>
+         <ol id="list"></ol>
+         <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+         <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAmFuLZMG9eE2WiYaTcRg0U2WB_2dSQ3GY&libraries=places" defer></script>
+         <script>
+            const showings = []; 
+            const details =[
+                "Bedrooms", 
+                "Bathrooms", 
+                "Parkings", 
+                "Square Footage", 
+                "Days on Market (DOM)", 
+                "Portion for Lease",
+                "Furnished or Not", 
+                "Possession Date", 
+                "What's Included (Utilities)", 
+            ]
+
+               const box = document.getElementById("address");
+               box.addEventListener("gmp-select", addShowing); 
+
+               async function addShowing(event) {
+                const place= event.placePrediction.toPlace(); 
+                await place.fetchFields ({fields: ["formattedAddress", "location"]}); 
+                showings.push({ address:place.formattedAddress, location: place.location}); 
+                box.value= ""; 
+                drawList(); 
+               }
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+const labels = {
+    "Bedrooms": ["BEDS", "above"],
+    "Bathrooms": ["BATHS", "above"],
+    "Parkings": ["TOT PRK SPCS", "above"],
+    "Square Footage": ["SQFT", "above"],
+    "Days on Market (DOM)": ["DOM", "above"],
+    "Portion for Lease": ["PORTION FOR LEASE", "right"],
+    "What's Included (Utilities)": ["INCLUDED IN LEASE", "below"],
+    "Furnished or Not": ["FURNISHED", "right"],
+    "Possession Date": ["POSSESSION DATE", "right"],
+};
+
+async function readPdf(file, showing) {
+    const data = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: data, isEvalSupported: false }).promise;
+    const words = [];
+    for (let page = 1; page <= pdf.numPages; page++) {
+        const content = await (await pdf.getPage(page)).getTextContent();
+        for (const item of content.items) {
+            if (/\w/.test(item.str)) {
+                words.push({ text: item.str.trim(), page: page, x: item.transform[4], y: item.transform[5], width: item.width });
+            }
+        }
+    }
+    for (const detail in labels) {
+        showing[detail] = findValue(words, labels[detail][0], labels[detail][1]);
+    }
+    showing.pdf = pdf;
+showing.thumb = await drawPage(pdf, 1, 200);
+    showing.unit = findUnit(words);
+    if (!showing.address || showing.fromPdf) {
+    showing.address = findAddress(words, showing.unit);
+    showing.location = showing.address;
+    showing.fromPdf = true;
+}
+if (!showings.includes(showing)) showings.push(showing);
+    showing.ready = true;
+    drawList();
+}
+
+function findValue(words, label, where) {
+    const spot = words.find(word => word.text === label);
+    if (!spot) return "Not found";
+
+    if (where === "below") {
+        const found = [];
+        for (const word of words.slice(words.indexOf(spot) + 1)) {
+            if (word.text === word.text.toUpperCase()) break;
+            found.push(word.text);
+        }
+        return found.join(", ") || "Not found";
+    }
+
+    const value = words.find(word => {
+        if (word.page !== spot.page) return false;
+        const across = word.x - spot.x;
+        const up = word.y - spot.y;
+        if (where === "above") return Math.abs(across) < 4 && up > 4 && up < 25;
+        const gap = across - spot.width;
+        return Math.abs(up) < 4 && gap > 0 && gap < 30;
+    });
+    return value ? value.text : "Not found";
+}
+
+function findUnit(words) {
+    const beds = words.find(word => word.text === "BEDS");
+    if (!beds) return "";
+    const lines = words
+        .filter(word => word.page === beds.page && Math.abs(word.x - beds.x) < 3 && word.y > beds.y)
+        .sort((a, b) => b.y - a.y)
+        .map(word => word.text);
+    const title = lines[0].includes(",") ? lines[0] : lines[0] + " " + lines[1];
+
+    const marked = title.match(/(?:#|\b(?:Unit|Apt|Suite)\b)[\s#.]*(\w+)/i);
+    if (marked) return marked[1];
+
+    const front = title.match(/^(\w+)\s*-\s*\d+\w*\s/);
+    if (front) return front[1];
+
+    const street = title.split(",")[0];
+    if (/\b(?:Highway|Hwy|Line|Concession|Regional Rd|County Rd)\s+\d+$/i.test(street)) return "";
+    const end = street.match(/\s([A-Z]{0,4}\d+[A-Z]?|Upper|Lower|Main|Bsmt|Basement|Rear)$/i);
+    return end ? end[1] : "";
+}
+
+function removeShowing(showing) {
+    const spot = showings.indexOf(showing);
+    // YOUR TURN 8: take it out of showings, then redraw the list
+    showings.splice(spot, 1); 
+    drawlist();
+
+}
+
+function makeButton(text, action) {
+    const button = document.createElement("button");
+    button.textContent = text;
+    button.onclick = action;
+    return button;
+}
+
+async function drawPage(pdf, number, width) {
+    const page = await pdf.getPage(number);
+    const scale = width / page.getViewport({ scale: 1 }).width;
+    const viewport = page.getViewport({ scale: scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport: viewport }).promise;
+    return canvas;
+}
+
+async function openPdf(pdf) {
+    const viewer = document.createElement("dialog");
+    viewer.appendChild(makeButton("Close", () => viewer.close()));
+    viewer.onclose = () => viewer.remove();
+    document.body.appendChild(viewer);
+    viewer.showModal();
+    for (let number = 1; number <= pdf.numPages; number++) {
+        viewer.appendChild(await drawPage(pdf, number, 1400));
+    }
+}
+function addFromPdf() {
+    const upload = document.createElement("input");
+    upload.type = "file";
+    upload.accept = ".pdf";
+    upload.multiple = true;
+    upload.onchange = async () => {
+        for (const file of upload.files) {
+            try {
+                await readPdf(file, {});
+            } catch (error) {
+                console.error(error);
+                alert(file.name + " couldn't be read. Please choose a listing PDF from REALM.");
+            }
+        }
+    };
+    upload.click();
+}
+
+function findAddress(words, unit) {
+    const beds = words.find(word => word.text === "BEDS");
+    if (!beds) throw new Error("No listing found in this PDF");
+    const lines = words
+        .filter(word => word.page === beds.page && Math.abs(word.x - beds.x) < 3 && word.y > beds.y)
+        .sort((a, b) => b.y - a.y)
+        .map(word => word.text);
+    const title = lines[0].includes(",") ? lines[0] : lines[0] + " " + lines[1];
+    const parts = title.split(",");
+    const city = parts.pop().replace(/ [CEW]\d\d$/, "").trim();
+    let street = parts.join(",").trim();
+    if (unit) {
+        const front = new RegExp("^#?" + unit + "\\s*-\\s*(?=\\d)", "i");
+        const end = new RegExp("[\\s,]*(#|Unit|Apt|Suite)?[\\s#.]*" + unit + "$", "i");
+        street = front.test(street) ? street.replace(front, "") : street.replace(end, "");
+    }
+    const found = lines.join(" ").match(/[A-Z]\d[A-Z] ?\d[A-Z]\d/);
+    const postal = found ? found[0] : "";
+    // YOUR TURN 10: send back the full address
+   return street + "," + city + ",ON" + postal;
+}
+
+function drawList() {
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+    for (const showing of showings) {
+        const item = document.createElement("li");
+
+        const title = document.createElement("h2");
+        title.textContent = (showing.unit ? "Unit " + showing.unit + " - " : "") + showing.address;
+        item.appendChild(title);
+
+        if (showing.ready) {
+            const features = document.createElement("div");
+            features.className = "features";
+            for (const detail of details) {
+                const feature = document.createElement("p");
+                feature.textContent = detail;
+                const value = document.createElement("span");
+                value.textContent = showing[detail] || "?";
+                feature.appendChild(value);
+                features.appendChild(feature);
+            }
+            item.appendChild(features);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "actions";
+
+        if (showing.thumb) {
+            const thumb = makeButton("", () => openPdf(showing.pdf));
+            thumb.className = "thumb";
+            thumb.title = "Open the PDF";
+            thumb.appendChild(showing.thumb);
+            actions.appendChild(thumb);
+        }
+
+        const upload = document.createElement("input");
+        upload.type = "file";
+        upload.accept = ".pdf";
+        upload.onchange = () => readPdf(upload.files[0], showing)
+            .catch(() => alert("That file couldn't be read. Please choose the PDF from REALM."));
+        actions.appendChild(makeButton(showing.ready ? "Replace PDF" : "Upload PDF", () => upload.click()));
+
+        const remove = makeButton("Remove", () => removeShowing(showing));
+        remove.className = "remove";
+        actions.appendChild(remove);
+
+        item.appendChild(actions);
+        list.appendChild(item);
+    }
+}
+</script>
+</body>
+</html>
