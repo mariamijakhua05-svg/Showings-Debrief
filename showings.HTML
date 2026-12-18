@@ -74,13 +74,47 @@
     dialog canvas { display: block; width: 100%; }
     dialog button { position: sticky; top: 12px; float: right; margin: 12px; }
         #addPdf { margin-top: 12px; }
-</style>
+           #plan { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-top: 24px; }
+    label { font-size: 13px; color: var(--main); }
+    select {
+        display: block; margin-top: 4px;
+        font: 16px Arial, sans-serif;
+        color: var(--ink); background: white;
+        border: 2px solid var(--line); border-radius: 8px;
+        padding: 8px 12px;
+    }
+    #planNote { font-weight: bold; }
+    .small { font-size: 13px; }
+    .times { display: flex; align-items: end; gap: 20px; margin-bottom: 16px; }
+    .times strong { font-size: 20px; padding-bottom: 8px; }
+    .leg { margin-top: 28px; font-size: 15px; line-height: 1.7; }
+    .chosen { font-weight: bold; }
+    .late { color: #B3261E; font-weight: bold; } 
+        #days { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+    #route:not(:empty) { background: white; border-radius: 12px; padding: 20px; }
+    #route p { margin: 0 0 10px; line-height: 1.4; }
+    </style>
     </head>
     <body>
         <h1>Today's Showings</h1>
+        <div id="days"></div>
         <!-- YOUR TURN 1: a text box and an Add button-->
          <gmp-place-autocomplete id="address" included-region-codes="ca" placeholder="Type an address"></gmp-place-autocomplete>
          <button id="addPdf" onclick="addFromPdf()">Add from PDF</button>
+         <div id="plan">
+    <label>Start my day at <select id="startTime"></select></label>
+    <label>Travel by
+        <select id="planMode">
+            <option>Car</option>
+            <option>Transit</option>
+            <option>Walking</option>
+        </select>
+    </label>
+    <button onclick="planDay()">Plan my day</button>
+</div>
+<p id="planNote"></p>
+<p class="small">Walking routes may be missing clear sidewalks or pedestrian paths.</p>
+<div id="route"></div>
          <ol id="list"></ol>
          <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
          <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAmFuLZMG9eE2WiYaTcRg0U2WB_2dSQ3GY&libraries=places" defer></script>
@@ -140,6 +174,11 @@ async function readPdf(file, showing) {
     }
     showing.pdf = pdf;
 showing.thumb = await drawPage(pdf, 1, 200);
+    const type = findValue(words, "POSSESSION TYPE", "right");
+    const date = showing["Possession Date"];
+    if (type !== "Not found") {
+        showing["Possession Date"] = date === "Not found" ? type : type + ", " + date;
+    }
     showing.unit = findUnit(words);
     if (!showing.address || showing.fromPdf) {
     showing.address = findAddress(words, showing.unit);
@@ -200,8 +239,8 @@ function removeShowing(showing) {
     const spot = showings.indexOf(showing);
     // YOUR TURN 8: take it out of showings, then redraw the list
     showings.splice(spot, 1); 
-    drawlist();
-
+    drawList();
+    planDay();
 }
 
 function makeButton(text, action) {
@@ -269,18 +308,236 @@ function findAddress(words, unit) {
     const found = lines.join(" ").match(/[A-Z]\d[A-Z] ?\d[A-Z]\d/);
     const postal = found ? found[0] : "";
     // YOUR TURN 10: send back the full address
-   return street + "," + city + ",ON" + postal;
+   return street + ", " + city + ", ON " + postal;
+}
+const visitLength = 30; // minutes spent at each showing
+const modes = { "Car": "DRIVING", "Transit": "TRANSIT", "Walking": "WALKING" };
+const trips = {};
+const startPicker = document.getElementById("startTime");
+const modePicker = document.getElementById("planMode");
+addTimes(startPicker);
+startPicker.value = 10 * 60;
+modePicker.onchange = drawList;
+
+function clock(minutes) {
+    const hour = Math.floor(minutes / 60) % 24;
+    const minute = String(minutes % 60).padStart(2, "0");
+    return (hour % 12 || 12) + ":" + minute + (hour < 12 ? " AM" : " PM");
 }
 
+function howLong(minutes) {
+    if (minutes < 60) return minutes + " min";
+    return Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
+}
+
+function addTimes(picker) {
+    for (let minutes = 8 * 60; minutes <= 21 * 60; minutes += 15) {
+        picker.appendChild(new Option(clock(minutes), minutes));
+    }
+}
+
+// The planned time and the booked-time menu on each showing
+function makeTimes(showing) {
+    const row = document.createElement("div");
+    row.className = "times";
+    if (showing.start) {
+        const plan = document.createElement("strong");
+        plan.textContent = clock(showing.start) + " to " + clock(showing.start + visitLength);
+        if (showing.time && showing.start > showing.time) {
+            plan.textContent += " (" + howLong(showing.start - showing.time) + " late)";
+            plan.className = "late";
+        }
+        row.appendChild(plan);
+    }
+    const label = document.createElement("label");
+    label.textContent = "Booked time";
+    const picker = document.createElement("select");
+    picker.appendChild(new Option("Any time", ""));
+    addTimes(picker);
+    picker.value = showing.time || "";
+    picker.onchange = () => {
+        showing.time = Number(picker.value);
+        for (const other of showings) other.start = 0;
+        showings.sort((a, b) => (a.time || 9999) - (b.time || 9999));
+        drawList();
+    };
+    label.appendChild(picker);
+    row.appendChild(label);
+    return row;
+}
+
+// Asks Google how long a trip takes, and remembers the answer
+async function getTrip(from, to, name) {
+    if (from.address === to.address) return { minutes: 0, km: "0.0" };
+    const key = [from.address, to.address].sort().join(" | ") + name + (name === "Transit" ? startPicker.value : "");
+    if (!trips[key]) {
+        const request = {
+            origin: from.location || from.address,
+            destination: to.location || to.address,
+            travelMode: modes[name],
+            fields: ["durationMillis", "distanceMeters"],
+        };
+        if (name === "Transit") {
+            const leave = new Date();
+            leave.setHours(0, Number(startPicker.value), 0, 0);
+            request.departureTime = leave;
+        }
+        const { Route } = await google.maps.importLibrary("routes");
+        const route = (await Route.computeRoutes(request)).routes[0];
+        trips[key] = {
+            minutes: Math.ceil(route.durationMillis / 60000),
+            km: (route.distanceMeters / 1000).toFixed(1),
+        };
+    }
+    return trips[key];
+}
+
+// The travel times between one showing and the next
+function makeLeg(from, to) {
+    const leg = document.createElement("div");
+    leg.className = "leg";
+    for (const name in modes) {
+        const line = document.createElement("div");
+        line.textContent = name + ": checking...";
+        if (name === modePicker.value) line.className = "chosen";
+        leg.appendChild(line);
+        getTrip(from, to, name).then(trip => {
+            line.textContent = name + ": " + howLong(trip.minutes) + ", " + trip.km + " km";
+            const leaving = (from.start || from.time) + visitLength;
+            const arriving = to.start || to.time;
+            if (name === modePicker.value && arriving && leaving + trip.minutes > arriving) {
+                line.textContent += " (not enough time)";
+                line.className = "late";
+            }
+        }).catch(error => {
+            console.error(error);
+            line.textContent = name + ": not available";
+        });
+    }
+    return leg;
+}
+
+// Tries every order and keeps the best one
+function bestOrder(travel) {
+    const booked = showings.map(showing => showing.time).filter(time => time);
+    const dayStart = Math.min(Number(startPicker.value), ...booked);
+    let best = { score: Infinity };
+    function tryNext(order, starts, free, late, moving) {
+                const score = late * 100000 + moving * 3 + free;
+        if (score >= best.score) return;
+        if (order.length === showings.length) {
+            best = { score, order, starts, free, late, moving };
+            return;
+        }
+        for (let next = 0; next < showings.length; next++) {
+            if (order.includes(next)) continue;
+            const trip = order.length ? travel[order[order.length - 1]][next] : 0;
+            const arrive = free + trip;
+            const time = showings[next].time;
+            const start = time ? Math.max(arrive, time) : Math.ceil(arrive / 15) * 15;
+            tryNext([...order, next], [...starts, start], start + visitLength,
+                late + (time ? start - time : 0), moving + trip);
+        }
+    }
+    tryNext([], [], dayStart, 0, 0);
+    return best;
+}
+
+async function planDay() {
+    const note = document.getElementById("planNote");
+    if (showings.length < 2 || showings.length > 10) {
+        note.textContent = "Add between 2 and 10 showings to plan a day.";
+        return;
+    }
+    note.textContent = "Checking travel times...";
+    try {
+        const travel = showings.map(() => []);
+        for (let a = 0; a < showings.length; a++) {
+            for (let b = a + 1; b < showings.length; b++) {
+                                const trip = await getTripOrGuess(showings[a], showings[b]);
+                
+                travel[a][b] = travel[b][a] = trip.minutes;
+            }
+        }
+        const best = bestOrder(travel);
+        const planned = best.order.map((place, stop) => {
+            showings[place].start = best.starts[stop];
+            return showings[place];
+        });
+        showings.splice(0, showings.length, ...planned);
+        drawList();
+        note.textContent = "Finished by " + clock(best.free) + ", with " + howLong(best.moving) + " of travel."
+            + (best.late ? " You can't make every booked time, so check the ones in red." : "");
+    } catch (error) {
+        console.error(error);
+        note.textContent = "Google couldn't give the travel times, so the order hasn't changed.";
+    }
+}
+const savedDays = {};
+let day = new Date().toLocaleDateString("en-US", { weekday: "long" });
+
+function pickDay(newDay) {
+    savedDays[day] = [...showings];
+    day = newDay;
+    showings.splice(0, showings.length, ...(savedDays[day] || []));
+    document.querySelector("h1").textContent = day + "'s Showings";
+    document.getElementById("planNote").textContent = "";
+    drawList();
+}
+function drawDays() {
+    const row = document.getElementById("days");
+    for (let ahead = 0; ahead < 7; ahead++) {
+        const date = new Date();
+        date.setDate(date.getDate() + ahead);
+        const name = date.toLocaleDateString("en-US", { weekday: "long" });
+               const button = makeButton(name, () => pickDay(name));
+        row.appendChild(button);
+    }
+}
+drawDays();
+let googleProblem = "";
+
+async function getTripOrGuess(from, to) {
+    try {
+        const trip = await getTrip(from, to, modePicker.value);
+        googleProblem = "";
+        return trip;
+    } catch (error) {
+        console.error(error);
+        googleProblem = error.message;
+        return { minutes: 20 };
+    }
+}
+
+function showRoute() {
+    const route = document.getElementById("route");
+    route.innerHTML = "";
+    if (!showings.every(showing => showing.start)) return;
+    showings.forEach((showing, place) => {
+        const line = document.createElement("p");
+        const unit = showing.unit ? "Unit " + showing.unit + ", " : "";
+        line.textContent = "Showing " + (place + 1) + " - " + unit + showing.address
+            + " - " + clock(showing.start) + " to " + clock(showing.start + visitLength);
+        route.appendChild(line);
+    });
+    if (googleProblem) {
+        const warning = document.createElement("p");
+        warning.className = "late";
+        warning.textContent = "This isn't the best order yet. Google didn't give travel times, so it allows 20 min between showings. Reason: " + googleProblem;
+        route.appendChild(warning);
+    }
+}
 function drawList() {
     const list = document.getElementById("list");
     list.innerHTML = "";
+        showRoute();
     for (const showing of showings) {
         const item = document.createElement("li");
 
         const title = document.createElement("h2");
         title.textContent = (showing.unit ? "Unit " + showing.unit + " - " : "") + showing.address;
         item.appendChild(title);
+                item.appendChild(makeTimes(showing));
 
         if (showing.ready) {
             const features = document.createElement("div");
@@ -319,6 +576,8 @@ function drawList() {
         actions.appendChild(remove);
 
         item.appendChild(actions);
+                const next = showings[showings.indexOf(showing) + 1];
+        if (next) item.appendChild(makeLeg(showing, next));
         list.appendChild(item);
     }
 }
